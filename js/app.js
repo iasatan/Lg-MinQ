@@ -35,6 +35,7 @@ const state = {
   locationName: null,
   multiLocation: false,
   lastRunState: null,
+  runState: null,
   remoteEnabled: true,
   pollTimer: null,
   refreshing: false,
@@ -490,6 +491,7 @@ function setOnline(online, runState) {
 
 function renderStatus(entry) {
   const runState = entry?.runState?.currentState;
+  state.runState = runState ?? null;
   const cls = classifyRunState(runState);
   const remaining = formatRemaining(entry?.timer);
   const delay = formatRemaining({
@@ -577,6 +579,16 @@ function renderControls() {
     }),
   );
 
+  if (state.runState === 'RESERVED' && state.profileEntry?.timer?.relativeHourToStop) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-outline-primary btn-lg';
+    btn.innerHTML = '<i class="bi bi-clock"></i> Change time';
+    btn.disabled = !state.remoteEnabled || offline;
+    btn.addEventListener('click', () => changeScheduledTime(btn));
+    el.controls.append(btn);
+  }
+
   if (!state.profileEntry) {
     el.controlsHint.textContent = 'Device capabilities could not be loaded yet.';
   } else if (available.length === 0) {
@@ -608,6 +620,42 @@ async function runCommand(cmd, button) {
     showError(err, () => runCommand(cmd, button));
   } finally {
     button.innerHTML = original;
+    renderControls();
+  }
+}
+
+/** Parses "3", "2:30" or "1.5" (hours from now) into whole minutes. */
+function parseDelay(text) {
+  const t = text.trim().replace(',', '.');
+  const colon = /^(\d{1,2}):([0-5]?\d)$/.exec(t);
+  if (colon) return Number(colon[1]) * 60 + Number(colon[2]);
+  if (/^\d+(\.\d+)?$/.test(t)) return Math.round(Number(t) * 60);
+  return null;
+}
+
+async function changeScheduledTime(button) {
+  if (!state.selected) return;
+  const input = prompt('Finish the cycle in how many hours? (e.g. 3 or 2:30)');
+  if (input === null) return;
+  const minutes = parseDelay(input);
+  if (minutes === null || minutes < 1 || minutes > 19 * 60) {
+    showToast('Enter a delay between 0:01 and 19:00 hours.', 'warning');
+    return;
+  }
+
+  const payload = {
+    timer: { relativeHourToStop: Math.floor(minutes / 60), relativeMinuteToStop: minutes % 60 },
+  };
+  if (state.multiLocation && state.locationName) payload.location = { locationName: state.locationName };
+
+  button.disabled = true;
+  try {
+    await executeCommand(state.selected.deviceId, payload);
+    showToast(`Scheduled time changed to finish in ${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}.`, 'success');
+    setTimeout(refreshStatus, POST_COMMAND_REFRESH_MS);
+  } catch (err) {
+    showError(err, () => changeScheduledTime(button));
+  } finally {
     renderControls();
   }
 }
